@@ -1,0 +1,63 @@
+"""Local run, resume, approval, and status commands."""
+
+import argparse
+import json
+from pathlib import Path
+
+from .run import advance, approve, start, status
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="financial-statement-orchestrator")
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("run")
+    for option in ("declaration", "processor", "synchronizer", "run-dir", "journal"):
+        run.add_argument(f"--{option}", type=Path, required=True)
+    run.add_argument("--sheet-config", type=Path)
+    resume = commands.add_parser("resume")
+    resume.add_argument("checkpoint", type=Path)
+    resume.add_argument(
+        "--review", action="store_true", help="Open processor human review"
+    )
+    resume.add_argument(
+        "--rebuild-preview",
+        action="store_true",
+        help="Read the current copy after changing review choices",
+    )
+    approval = commands.add_parser("approve")
+    approval.add_argument("checkpoint", type=Path)
+    approval.add_argument("--digest", required=True)
+    approval.add_argument("--key", action="append", required=True)
+    show = commands.add_parser("status")
+    show.add_argument("checkpoint", type=Path)
+    args = parser.parse_args()
+    try:
+        if args.command == "run":
+            checkpoint = start(
+                args.declaration,
+                args.processor,
+                args.synchronizer,
+                args.run_dir,
+                args.journal,
+                args.sheet_config,
+            )
+        elif args.command == "resume":
+            checkpoint = advance(
+                args.checkpoint,
+                review=args.review,
+                rebuild_preview=args.rebuild_preview,
+            )
+        elif args.command == "approve":
+            approve(args.checkpoint, args.digest, args.key)
+            checkpoint = args.checkpoint
+        else:
+            checkpoint = args.checkpoint
+        print(json.dumps(status(checkpoint), indent=2))
+        return 0
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        parser.exit(1, f"Error: {exc}\n")
+        raise AssertionError("unreachable") from exc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
