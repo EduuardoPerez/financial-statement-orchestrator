@@ -1,19 +1,46 @@
 # Financial statement orchestrator
 
-This independent repository will coordinate local runs of the
+This independent repository coordinates local runs of the
 [processor](https://github.com/EduuardoPerez/financial-statement-processor)
 and [Sheets synchronizer](https://github.com/EduuardoPerez/financial-statement-sheets-sync).
 It owns explicit paths and configuration, step sequencing, durable checkpoints,
 and safe resumption. The processor owns extraction and the human review journal;
-the synchronizer owns matching, suggestions, previews, and Sheets writes. This
-initial scaffold has no runnable orchestration or external write command.
+the synchronizer owns matching, suggestions, previews, and Sheets writes.
 
 The current [orchestrator boundary](https://github.com/EduuardoPerez/financial-statement-sheets-sync/blob/main/docs/ORCHESTRATOR_BOUNDARY_V1.md)
 lists the APIs, versions, digests, failures, and required recovery state.
-[Implementation](https://github.com/EduuardoPerez/financial-statement-processor/issues/21)
-and [full-run recovery tests](https://github.com/EduuardoPerez/financial-statement-processor/issues/22)
-are later work. The [parent workspace](https://github.com/EduuardoPerez/financial-statement-reconciliation)
-sets up all three checkouts.
+The [parent workspace](https://github.com/EduuardoPerez/financial-statement-reconciliation)
+sets up all three checkouts. [Run and checkpoint v1](docs/RUN_V1.md) defines
+the command contract and recovery states.
+
+## Local run
+
+Supply absolute paths. Keep the run directory, journal, configuration, OAuth
+files, and all source data in private locations outside Git. Both components
+must have their own installed `.venv`.
+
+```sh
+python -m financial_statement_orchestrator run \
+  --declaration /private/source-declaration.json \
+  --processor /path/to/financial-statement-processor \
+  --synchronizer /path/to/financial-statement-sheets-sync \
+  --run-dir /private/run-001 \
+  --journal /private/review.sqlite3 \
+  --sheet-config /private/controlled-copy.json
+python -m financial_statement_orchestrator status /private/run-001/checkpoint.json
+python -m financial_statement_orchestrator resume /private/run-001/checkpoint.json --review
+python -m financial_statement_orchestrator resume /private/run-001/checkpoint.json --rebuild-preview
+python -m financial_statement_orchestrator approve /private/run-001/checkpoint.json \
+  --digest PREVIEW_DIGEST --key charge:SELECTED_KEY
+python -m financial_statement_orchestrator resume /private/run-001/checkpoint.json
+```
+
+`--review` opens the processor's interactive review. Inspect `preview.json`
+and its selected proposals before approval. Update private review choices or
+allocations, then use `--rebuild-preview` to read the copy again. Each rebuilt
+preview needs its own approval. `approve` only saves the exact
+digest and keys; `resume` performs the approved write. The destination
+configuration must explicitly set `controlled_copy` to `true`.
 
 ## Development
 

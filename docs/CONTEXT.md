@@ -2,10 +2,8 @@
 
 The [reconciliation Project](https://github.com/users/EduuardoPerez/projects/1)
 tracks this work. [Repository setup](https://github.com/EduuardoPerez/financial-statement-sheets-sync/issues/5)
-creates this scaffold. Processor [#21](https://github.com/EduuardoPerez/financial-statement-processor/issues/21)
-owns the later command and checkpoint implementation, and [#22](https://github.com/EduuardoPerez/financial-statement-processor/issues/22)
-owns interruption and recovery validation. The code belongs here when those
-cards begin.
+created the scaffold. Orchestrator [#2](https://github.com/EduuardoPerez/financial-statement-orchestrator/issues/2)
+owns the local command, checkpoint, and controlled-copy recovery implementation.
 
 The synchronizer's [boundary contract](https://github.com/EduuardoPerez/financial-statement-sheets-sync/blob/main/docs/ORCHESTRATOR_BOUNDARY_V1.md)
 defines current interfaces. Do not make a preview or suggestion an automatic
