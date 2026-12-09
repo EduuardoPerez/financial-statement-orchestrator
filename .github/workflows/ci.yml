@@ -12,11 +12,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          path: financial-statement-orchestrator
+      - uses: actions/checkout@v7
+        with:
+          repository: EduuardoPerez/financial-statement-sheets-sync
+          ref: 0bb83d0bbded928ec766521a02d44ccda018ca05
+          path: financial-statement-sheets-sync
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           enable-cache: true
       - run: uv sync --locked --all-groups
+        working-directory: financial-statement-orchestrator
       - run: uv run pytest
+        working-directory: financial-statement-orchestrator
       - run: uv run ruff check src tests
+        working-directory: financial-statement-orchestrator
       - run: uv run ruff format --check src tests
+        working-directory: financial-statement-orchestrator
       - run: uv run mypy src
+        working-directory: financial-statement-orchestrator

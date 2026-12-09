@@ -42,3 +42,33 @@ The writer performs remote readback and may return `applied` or
 uncertain and requires investigation. Any changed source, review input,
 destination or rebuilt preview requires a new run and a new approval. Real
 workbook pilot writes are outside this contract.
+
+## Recovery procedure
+
+1. Run `status CHECKPOINT` and inspect `write.state`, `error`, the approved
+   digest and keys, and the saved `preview.json`. Keep the original run
+   directory and processor review journal intact.
+2. If the write is `approved` or `uncertain`, keep exclusive access to the
+   controlled copy and run `resume CHECKPOINT` with the original source,
+   configuration, review inputs, and preview. The writer reads the remote
+   cells and `_Import Control` relations before deciding whether a batch is
+   still needed. `already_applied` means the complete approved effect was
+   found; `applied` means one batch was written and verified by readback.
+3. If resume reports a conflict or an uncertain prior write, stop automatic
+   retries. Inspect the physical rows, cell value types, and control relations
+   for every approved key. A missing cell, orphan relation, different
+   allocation, or equal-looking text in place of a numeric date or amount is
+   not proof of the approved effect. Resolve the remote state manually before
+   starting another run; do not edit the checkpoint to force completion.
+4. If source, journal, configuration, choices, registry, destination cells, or
+   free rows changed, do not carry the approval forward. Before approval,
+   `resume --rebuild-preview` refreshes the destination and requires approval
+   of the new digest and exact keys. After approval, start a new run and
+   review its new preview before approving any write.
+
+An interrupted export may resume in a fresh package directory. Incomplete
+coverage and pending review still require human resolution. The journal is
+owned by the processor and survives run retries; a changed journal after a
+preview requires a new run. The controlled-copy write cannot be made atomic
+with the local checkpoint, so an interrupted write remains uncertain until
+the writer's remote readback establishes its exact effect.
