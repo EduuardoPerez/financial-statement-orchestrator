@@ -5,6 +5,7 @@ workspace. Standalone orchestrator checks skip them.
 """
 
 import json
+import sqlite3
 import sys
 from copy import deepcopy
 from pathlib import Path
@@ -12,6 +13,8 @@ from pathlib import Path
 import pytest
 
 from financial_statement_orchestrator import run
+from financial_statement_orchestrator.__main__ import main
+from financial_statement_orchestrator.backup import backup, restore
 
 SYNC = Path(__file__).resolve().parents[2] / "financial-statement-sheets-sync"
 if not (SYNC / "src/financial_statement_sheets_sync").is_dir():
@@ -163,6 +166,259 @@ def approve_case(checkpoint: Path) -> str:
     digest = preview["preview_digest"]
     run.approve(checkpoint, digest, [KEY])
     return digest
+
+
+def prepare_backup_state(checkpoint, journal):
+    journal.unlink()
+    with sqlite3.connect(journal) as connection:
+        connection.execute("CREATE TABLE decisions (case_id TEXT, decision TEXT)")
+        connection.execute(
+            "INSERT INTO decisions VALUES (?, ?)", ("synthetic-case", "confirmed")
+        )
+    state = run.load_checkpoint(checkpoint)
+    state["journal_sha256"] = run.file_digest(journal)
+    run.save_json(checkpoint, state)
+    package = checkpoint.parent / "package"
+    movements = package / "movements.jsonl"
+    movements.write_bytes(b"")
+    manifest = json.loads((package / "manifest.json").read_text())
+    manifest["movements"] = {
+        "path": "movements.jsonl",
+        "sha256": run.file_digest(movements),
+        "record_count": 0,
+    }
+    (package / "manifest.json").write_text(json.dumps(manifest))
+    state = run.load_checkpoint(checkpoint)
+    state["package"] = {
+        "schema_version": "1.0",
+        "manifest_digest": run.digest(manifest),
+        "movements_digest": run.file_digest(movements),
+    }
+    config = Path(state["sheet_config"])
+    preview = json.loads((checkpoint.parent / "preview.json").read_text())
+    config.write_text(
+        json.dumps({"controlled_copy": True, "spreadsheet_id": preview["sheet_id"]})
+    )
+    state["sheet_config_sha256"] = run.file_digest(config)
+    run.save_json(checkpoint, state)
+
+
+@pytest.mark.parametrize("remote_damage", [None, "partial", "conflict"])
+def test_restored_uncertain_write_uses_remote_readback(case, tmp_path, remote_damage):
+    checkpoint, journal, sheet, _, export_count = case
+    approved_digest = approve_case(checkpoint)
+    sheet.interrupt = "after"
+    with pytest.raises(OSError, match="acknowledgement"):
+        run.advance(checkpoint)
+    prepare_backup_state(checkpoint, journal)
+    archive = tmp_path / "archive"
+    backup(checkpoint, archive)
+    restored = restore(
+        archive,
+        tmp_path / "restored",
+        tmp_path,
+        SYNC,
+        tmp_path / "oauth.json",
+        tmp_path / "token.json",
+    )
+    recovered = run.load_checkpoint(restored)
+    assert recovered["write"]["approval"] == {
+        "preview_digest": approved_digest,
+        "keys": [KEY],
+    }
+    assert json.loads((restored.parent / "decisions.json").read_text()) == DECISIONS
+    with sqlite3.connect(recovered["journal"]) as connection:
+        assert connection.execute("SELECT * FROM decisions").fetchall() == [
+            ("synthetic-case", "confirmed")
+        ]
+    if remote_damage == "partial":
+        sheet.destination["rows"].clear()
+    elif remote_damage == "conflict":
+        sheet.relations[0]["allocation"] = "-99"
+    if remote_damage:
+        with pytest.raises(ValueError, match="uncertain|conflict"):
+            run.advance(restored)
+        assert run.status(restored)["write"]["state"] == "uncertain"
+    else:
+        run.advance(restored)
+        assert run.status(restored)["write"]["state"] == "already_applied"
+    assert len(sheet.batches) == 1
+    if not remote_damage:
+        assert sheet.relations == [
+            {"import_key": KEY, "row": 487, "allocation": "-100"}
+        ]
+    assert export_count() == 1
+
+
+@pytest.mark.parametrize(
+    "damage", ["artifact", "journal", "manifest", "missing_reference", "sheet"]
+)
+def test_backup_or_restore_rejects_inconsistent_state(case, tmp_path, damage):
+    checkpoint, journal, _, _, _ = case
+    approve_case(checkpoint)
+    prepare_backup_state(checkpoint, journal)
+    if damage == "journal":
+        journal.write_text("changed")
+    elif damage == "artifact":
+        (checkpoint.parent / "preview.json").write_text("{}")
+    elif damage == "manifest":
+        state = run.load_checkpoint(checkpoint)
+        state["package"]["manifest_digest"] = "0" * 64
+        run.save_json(checkpoint, state)
+    elif damage == "missing_reference":
+        Path(run.load_checkpoint(checkpoint)["declaration"]).unlink()
+    else:
+        state = run.load_checkpoint(checkpoint)
+        config = Path(state["sheet_config"])
+        config.write_text(
+            json.dumps({"controlled_copy": True, "spreadsheet_id": "different"})
+        )
+        state["sheet_config_sha256"] = run.file_digest(config)
+        run.save_json(checkpoint, state)
+    with pytest.raises((run.RunError, OSError, ValueError)):
+        backup(checkpoint, tmp_path / "archive")
+
+
+def test_backup_rejects_occupied_output(case, tmp_path):
+    checkpoint, _, _, _, _ = case
+    output = tmp_path / "archive"
+    output.mkdir()
+    (output / "keep.txt").write_text("keep")
+    with pytest.raises(run.RunError, match="empty"):
+        backup(checkpoint, output)
+    assert (output / "keep.txt").read_text() == "keep"
+
+
+@pytest.mark.parametrize("damage", ["preview", "journal", "missing"])
+def test_restore_rejects_changed_or_missing_backup_file(case, tmp_path, damage):
+    checkpoint, journal, _, _, _ = case
+    approve_case(checkpoint)
+    prepare_backup_state(checkpoint, journal)
+    archive = tmp_path / "archive"
+    backup(checkpoint, archive)
+    target = (
+        archive
+        / {
+            "preview": "run/preview.json",
+            "journal": "inputs/journal.sqlite3",
+            "missing": "run/result.json",
+        }[damage]
+    )
+    if damage == "missing":
+        target.unlink()
+    else:
+        target.write_bytes(b"changed")
+    with pytest.raises(run.RunError, match="backup"):
+        restore(
+            archive,
+            tmp_path / "restored",
+            tmp_path,
+            SYNC,
+            tmp_path / "oauth.json",
+            tmp_path / "token.json",
+        )
+    assert not (tmp_path / "restored").exists()
+
+
+def test_restore_rejects_occupied_destination(case, tmp_path):
+    checkpoint, journal, _, _, _ = case
+    approve_case(checkpoint)
+    prepare_backup_state(checkpoint, journal)
+    archive = tmp_path / "archive"
+    backup(checkpoint, archive)
+    destination = tmp_path / "restored"
+    destination.mkdir()
+    (destination / "keep.txt").write_text("keep")
+    with pytest.raises(run.RunError, match="empty"):
+        restore(
+            archive,
+            destination,
+            tmp_path,
+            SYNC,
+            tmp_path / "oauth.json",
+            tmp_path / "token.json",
+        )
+    assert (destination / "keep.txt").read_text() == "keep"
+
+
+def test_backup_and_restore_commands_prepare_local_checkpoint(
+    case, tmp_path, monkeypatch, capsys
+):
+    checkpoint, journal, _, _, _ = case
+    approve_case(checkpoint)
+    prepare_backup_state(checkpoint, journal)
+    archive = tmp_path / "archive"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "orchestrator",
+            "backup",
+            "--checkpoint",
+            str(checkpoint),
+            "--output",
+            str(archive),
+        ],
+    )
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out)["manifest"] == str(
+        archive / "manifest.json"
+    )
+    destination = tmp_path / "restored"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "orchestrator",
+            "restore",
+            "--backup",
+            str(archive),
+            "--destination",
+            str(destination),
+            "--processor",
+            str(tmp_path),
+            "--synchronizer",
+            str(SYNC),
+            "--client-secrets",
+            str(tmp_path / "oauth.json"),
+            "--token-path",
+            str(tmp_path / "token.json"),
+        ],
+    )
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out)["state"] == "approved"
+    assert run.load_checkpoint(destination / "run/checkpoint.json")["write"]["approval"]
+
+
+def test_backup_and_restore_reject_nested_destinations(case, tmp_path):
+    checkpoint, journal, _, _, _ = case
+    approve_case(checkpoint)
+    prepare_backup_state(checkpoint, journal)
+    with pytest.raises(run.RunError, match="inside"):
+        backup(checkpoint, checkpoint.parent / "archive")
+    archive = tmp_path / "archive"
+    backup(checkpoint, archive)
+    with pytest.raises(run.RunError, match="inside"):
+        restore(
+            archive,
+            archive / "restored",
+            tmp_path,
+            SYNC,
+            tmp_path / "oauth.json",
+            tmp_path / "token.json",
+        )
+
+
+def test_backup_rejects_corrupt_journal_with_current_digest(case, tmp_path):
+    checkpoint, journal, _, _, _ = case
+    approve_case(checkpoint)
+    prepare_backup_state(checkpoint, journal)
+    journal.write_bytes(b"not a SQLite database")
+    state = run.load_checkpoint(checkpoint)
+    state["journal_sha256"] = run.file_digest(journal)
+    run.save_json(checkpoint, state)
+    with pytest.raises(run.RunError, match="journal"):
+        backup(checkpoint, tmp_path / "archive")
 
 
 @pytest.mark.parametrize("boundary", ["before", "after"])

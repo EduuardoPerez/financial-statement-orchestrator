@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
+from .backup import backup, restore
 from .run import advance, approve, start, status
 
 
@@ -30,6 +31,19 @@ def main() -> int:
     approval.add_argument("--key", action="append", required=True)
     show = commands.add_parser("status")
     show.add_argument("checkpoint", type=Path)
+    create_backup = commands.add_parser("backup")
+    create_backup.add_argument("--checkpoint", type=Path, required=True)
+    create_backup.add_argument("--output", type=Path, required=True)
+    recover = commands.add_parser("restore")
+    for option in (
+        "backup",
+        "destination",
+        "processor",
+        "synchronizer",
+        "client-secrets",
+        "token-path",
+    ):
+        recover.add_argument(f"--{option}", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "run":
@@ -50,6 +64,19 @@ def main() -> int:
         elif args.command == "approve":
             approve(args.checkpoint, args.digest, args.key)
             checkpoint = args.checkpoint
+        elif args.command == "backup":
+            manifest = backup(args.checkpoint, args.output)
+            print(json.dumps({"manifest": str(manifest)}))
+            return 0
+        elif args.command == "restore":
+            checkpoint = restore(
+                args.backup,
+                args.destination,
+                args.processor,
+                args.synchronizer,
+                args.client_secrets,
+                args.token_path,
+            )
         else:
             checkpoint = args.checkpoint
         print(json.dumps(status(checkpoint), indent=2))
