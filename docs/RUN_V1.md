@@ -45,6 +45,9 @@ workbook pilot writes are outside this contract.
 
 ## Recovery procedure
 
+If the local run or journal is lost, use the [backup and restore procedure](BACKUP_V1.md)
+to validate an isolated copy before following these steps.
+
 1. Run `status CHECKPOINT` and inspect `write.state`, `error`, the approved
    digest and keys, and the saved `preview.json`. Keep the original run
    directory and processor review journal intact.
