@@ -23,6 +23,17 @@ def test_approval_requires_exact_preview_and_unique_writable_keys(
         "proposals": [
             {"import_key": "charge:one", "action": "create"},
             {"import_key": "charge:two", "action": "pending"},
+            {"import_key": "charge:payment", "action": "excluded"},
+            {
+                "import_key": "charge:three",
+                "action": "create",
+                "paired_import_key": "charge:four",
+            },
+            {
+                "import_key": "charge:four",
+                "action": "create",
+                "paired_import_key": "charge:three",
+            },
         ],
     }
     (tmp_path / "preview.json").write_text(json.dumps(preview))
@@ -44,8 +55,12 @@ def test_approval_requires_exact_preview_and_unique_writable_keys(
         approve(checkpoint, "b" * 64, ["charge:one"])
     with pytest.raises(RunError, match="pending"):
         approve(checkpoint, "a" * 64, ["charge:two"])
+    with pytest.raises(RunError, match="non-writable"):
+        approve(checkpoint, "a" * 64, ["charge:payment"])
     with pytest.raises(RunError, match="duplicate"):
         approve(checkpoint, "a" * 64, ["charge:one", "charge:one"])
+    with pytest.raises(RunError, match="together"):
+        approve(checkpoint, "a" * 64, ["charge:three"])
     approve(checkpoint, "a" * 64, ["charge:one"])
     saved = load_checkpoint(checkpoint)
     assert saved["write"]["state"] == "approved"

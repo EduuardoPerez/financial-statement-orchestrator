@@ -242,6 +242,12 @@ def _approve(checkpoint: Path, preview_digest: str, keys: list[str]) -> None:
         raise RunError("approval contains an unknown key")
     if any(proposals[key]["action"] == "pending" for key in keys):
         raise RunError("approval contains a pending proposal")
+    if any(
+        proposals[key]["action"] not in {"create", "link", "correction"} for key in keys
+    ):
+        raise RunError("approval contains a non-writable proposal")
+    if any(proposals[key].get("paired_import_key", key) not in keys for key in keys):
+        raise RunError("approve both purchase and rebate together")
     state["write"] = {
         "state": "approved",
         "approval": {"preview_digest": preview_digest, "keys": keys},
