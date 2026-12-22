@@ -1,5 +1,8 @@
 # Local run and checkpoint contract v1.0
 
+[Local run history v1](HISTORY_V1.md) describes the transactional SQLite store,
+compatibility JSON projection, and isolated historical migration.
+
 `checkpoint.json` has `schema_version: "1.0"`, a UUID `run_id`, absolute
 references to the declaration, component roots, processor journal and optional
 controlled-copy configuration, and SHA-256 digests of the declaration, each

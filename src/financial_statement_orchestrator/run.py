@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import tempfile
 import uuid
@@ -12,11 +13,17 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from . import history
+
 VERSION = "1.0"
 
 
 class RunError(ValueError):
     """A run cannot safely advance."""
+
+
+class CheckpointProjectionError(RunError):
+    """History committed but the compatibility JSON could not be published."""
 
 
 def digest(value: Any) -> str:
@@ -49,7 +56,14 @@ def save_json(path: Path, value: Any) -> None:
 
 
 def load_checkpoint(path: Path) -> dict[str, Any]:
-    state = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        state = history.latest_checkpoint(path)
+    except (ValueError, sqlite3.DatabaseError) as exc:
+        raise RunError(str(exc)) from exc
+    if state is None:
+        state = json.loads(path.read_text(encoding="utf-8"))
+        if state.get("history_store"):
+            raise RunError("committed run history is missing")
     if state.get("schema_version") != VERSION:
         raise RunError("unsupported checkpoint version")
     return state
@@ -71,7 +85,14 @@ def _record(root: Path, state: dict[str, Any], name: str, value: Any) -> None:
 
 
 def _save(checkpoint: Path, state: dict[str, Any]) -> None:
-    save_json(checkpoint, state)
+    state["history_store"] = history.HISTORY_FILE
+    history.record_transition(checkpoint, state)
+    try:
+        save_json(checkpoint, state)
+    except OSError as exc:
+        raise CheckpointProjectionError(
+            "history committed but JSON projection failed"
+        ) from exc
 
 
 @contextmanager
@@ -187,8 +208,6 @@ def start(
     sheet_config: Path | None = None,
 ) -> Path:
     run_dir = run_dir.resolve()
-    if run_dir.exists() and any(run_dir.iterdir()):
-        raise RunError("run directory must be empty")
     for path in (declaration, processor, synchronizer, journal):
         if not path.is_absolute():
             raise RunError("all input paths must be absolute")
@@ -196,27 +215,30 @@ def start(
         raise RunError("sheet configuration path must be absolute")
     run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     run_dir.chmod(0o700)
-    state: dict[str, Any] = {
-        "schema_version": VERSION,
-        "run_id": str(uuid.uuid4()),
-        "state": "running",
-        "declaration": str(declaration),
-        "declaration_sha256": file_digest(declaration),
-        "sources": _sources(declaration),
-        "processor": str(processor),
-        "synchronizer": str(synchronizer),
-        "journal": str(journal),
-        "sheet_config": str(sheet_config) if sheet_config else None,
-        "sheet_config_sha256": file_digest(sheet_config) if sheet_config else None,
-        "external_inputs": _external_inputs(sheet_config),
-        "steps": {},
-        "files": {},
-        "artifacts": {},
-        "write": {"state": "not_started"},
-        "error": None,
-    }
     checkpoint = run_dir / "checkpoint.json"
-    _save(checkpoint, state)
+    with _lock(checkpoint):
+        if any(path.name != ".run.lock" for path in run_dir.iterdir()):
+            raise RunError("run directory must be empty")
+        state: dict[str, Any] = {
+            "schema_version": VERSION,
+            "run_id": str(uuid.uuid4()),
+            "state": "running",
+            "declaration": str(declaration),
+            "declaration_sha256": file_digest(declaration),
+            "sources": _sources(declaration),
+            "processor": str(processor),
+            "synchronizer": str(synchronizer),
+            "journal": str(journal),
+            "sheet_config": str(sheet_config) if sheet_config else None,
+            "sheet_config_sha256": file_digest(sheet_config) if sheet_config else None,
+            "external_inputs": _external_inputs(sheet_config),
+            "steps": {},
+            "files": {},
+            "artifacts": {},
+            "write": {"state": "not_started"},
+            "error": None,
+        }
+        _save(checkpoint, state)
     return advance(checkpoint)
 
 
@@ -258,16 +280,7 @@ def _approve(checkpoint: Path, preview_digest: str, keys: list[str]) -> None:
 
 def status(checkpoint: Path) -> dict[str, Any]:
     state = load_checkpoint(checkpoint)
-    next_step = {
-        "awaiting_sources": "resolve source coverage and start a new run",
-        "awaiting_review": "review",
-        "awaiting_destination": "provide a controlled-copy configuration in a new run",
-        "awaiting_approval": "approve the exact preview digest and keys",
-        "approved": "write",
-        "uncertain": "investigate or resume the exact write",
-        "complete": "none",
-        "failed": "resolve the failure and resume",
-    }.get(state["state"], "resume")
+    next_step = history.next_action(state["state"])
     return {
         "schema_version": VERSION,
         "run_id": state["run_id"],
@@ -296,6 +309,9 @@ def _advance(
 ) -> Path:
     state = load_checkpoint(checkpoint)
     root = checkpoint.parent
+    # A committed transition may outlive an interrupted JSON publication.
+    if not checkpoint.exists() or json.loads(checkpoint.read_text()) != state:
+        save_json(checkpoint, state)
     try:
         if rebuild_preview:
             if (
@@ -483,9 +499,16 @@ def _advance(
         state["state"] = "awaiting_approval"
         state["error"] = None
         _save(checkpoint, state)
+    except CheckpointProjectionError:
+        raise
     except (OSError, ValueError, KeyError, TypeError) as exc:
+        write_state = state["write"]["state"]
         state["state"] = (
-            "uncertain" if state["write"]["state"] == "uncertain" else "failed"
+            "complete"
+            if write_state in {"applied", "already_applied"}
+            else "uncertain"
+            if write_state == "uncertain"
+            else "failed"
         )
         state["error"] = str(exc)
         _save(checkpoint, state)

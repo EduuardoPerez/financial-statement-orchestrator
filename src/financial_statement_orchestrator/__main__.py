@@ -2,8 +2,10 @@
 
 import argparse
 import json
+import sqlite3
 from pathlib import Path
 
+from . import history
 from .backup import backup, restore
 from .run import advance, approve, start, status
 
@@ -44,8 +46,31 @@ def main() -> int:
         "token-path",
     ):
         recover.add_argument(f"--{option}", type=Path, required=True)
+    inventory = commands.add_parser("inventory-history")
+    inventory.add_argument("declaration", type=Path)
+    migration = commands.add_parser("migrate-history")
+    migration.add_argument("declaration", type=Path)
+    migration.add_argument("--database", type=Path, required=True)
+    projection = commands.add_parser("history-status")
+    projection.add_argument("database", type=Path)
+    history_restore = commands.add_parser("restore-history")
+    history_restore.add_argument("source", type=Path)
+    history_restore.add_argument("destination", type=Path)
     args = parser.parse_args()
     try:
+        if args.command == "inventory-history":
+            print(json.dumps(history.dry_run(args.declaration), indent=2))
+            return 0
+        if args.command == "migrate-history":
+            print(json.dumps(history.migrate(args.declaration, args.database)))
+            return 0
+        if args.command == "history-status":
+            print(json.dumps(history.projection(args.database), indent=2))
+            return 0
+        if args.command == "restore-history":
+            history.restore_history(args.source, args.destination)
+            print(json.dumps({"status": "restored"}))
+            return 0
         if args.command == "run":
             checkpoint = start(
                 args.declaration,
@@ -81,7 +106,7 @@ def main() -> int:
             checkpoint = args.checkpoint
         print(json.dumps(status(checkpoint), indent=2))
         return 0
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.DatabaseError) as exc:
         parser.exit(1, f"Error: {exc}\n")
         raise AssertionError("unreachable") from exc
 
