@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from . import run
+from . import history, run
 
 BACKUP_VERSION = "1.0"
 
@@ -127,6 +127,8 @@ def backup(checkpoint: Path, output: Path) -> Path:
     _empty_directory(output)
     with run._lock(checkpoint):
         state = _validate_state(checkpoint)
+        if not checkpoint.exists() or json.loads(checkpoint.read_text()) != state:
+            run.save_json(checkpoint, state)
         source_paths: dict[str, Path] = {}
         root = checkpoint.parent
         for path in root.rglob("*"):
@@ -153,7 +155,12 @@ def backup(checkpoint: Path, output: Path) -> Path:
         for relative, source in source_paths.items():
             if relative == "inputs/journal.sqlite3":
                 continue
-            _copy_file(source, _inside(output, relative))
+            target = _inside(output, relative)
+            if source == root / history.HISTORY_FILE:
+                _private_directory(target.parent)
+                history.restore_history(source, target)
+            else:
+                _copy_file(source, target)
         journal = Path(state["journal"])
         if journal.exists():
             target = output / "inputs/journal.sqlite3"
@@ -174,9 +181,10 @@ def backup(checkpoint: Path, output: Path) -> Path:
         ):
             raise run.RunError("checkpoint changed during backup")
         for relative, source in source_paths.items():
-            if relative != "inputs/journal.sqlite3" and run.file_digest(
-                source
-            ) != run.file_digest(output / relative):
+            if relative not in {
+                "inputs/journal.sqlite3",
+                f"run/{history.HISTORY_FILE}",
+            } and run.file_digest(source) != run.file_digest(output / relative):
                 raise run.RunError(f"input changed during backup: {relative}")
         files = {
             name: {
@@ -276,7 +284,7 @@ def restore(
         config_path.chmod(0o600)
         state["sheet_config"] = str(config_path)
         state["sheet_config_sha256"] = run.file_digest(config_path)
-    run.save_json(checkpoint, state)
+    run._save(checkpoint, state)
     checkpoint.chmod(0o600)
     _validate_state(checkpoint)
     return checkpoint

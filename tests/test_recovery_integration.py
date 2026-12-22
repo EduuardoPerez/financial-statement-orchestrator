@@ -177,7 +177,7 @@ def prepare_backup_state(checkpoint, journal):
         )
     state = run.load_checkpoint(checkpoint)
     state["journal_sha256"] = run.file_digest(journal)
-    run.save_json(checkpoint, state)
+    run._save(checkpoint, state)
     package = checkpoint.parent / "package"
     movements = package / "movements.jsonl"
     movements.write_bytes(b"")
@@ -200,7 +200,7 @@ def prepare_backup_state(checkpoint, journal):
         json.dumps({"controlled_copy": True, "spreadsheet_id": preview["sheet_id"]})
     )
     state["sheet_config_sha256"] = run.file_digest(config)
-    run.save_json(checkpoint, state)
+    run._save(checkpoint, state)
 
 
 @pytest.mark.parametrize("remote_damage", [None, "partial", "conflict"])
@@ -416,7 +416,7 @@ def test_backup_rejects_corrupt_journal_with_current_digest(case, tmp_path):
     journal.write_bytes(b"not a SQLite database")
     state = run.load_checkpoint(checkpoint)
     state["journal_sha256"] = run.file_digest(journal)
-    run.save_json(checkpoint, state)
+    run._save(checkpoint, state)
     with pytest.raises(run.RunError, match="journal"):
         backup(checkpoint, tmp_path / "archive")
 
@@ -546,3 +546,17 @@ def test_destination_cell_change_after_approval_blocks_batch(case):
     assert sheet.batches == []
     assert sheet.relations == []
     assert json.loads(journal.read_text()) == DECISIONS
+
+
+def test_verified_write_outcome_remains_terminal_after_source_drift(case):
+    checkpoint, _, sheet, _, _ = case
+    approve_case(checkpoint)
+    run.advance(checkpoint)
+    assert run.status(checkpoint)["state"] == "complete"
+    Path(run.load_checkpoint(checkpoint)["declaration"]).write_text("{}")
+    with pytest.raises(run.RunError, match="changed"):
+        run.advance(checkpoint)
+    final = run.status(checkpoint)
+    assert final["state"] == "complete"
+    assert final["write"]["state"] == "applied"
+    assert len(sheet.batches) == 1
